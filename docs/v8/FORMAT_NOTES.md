@@ -122,7 +122,8 @@ count. Each variable-size entry has a 32-byte header:
 | `0x08` | `u64` | index model ID |
 | `0x10` | `u16` | complete entry byte length |
 | `0x12` | `u16` | UTF-16LE model-name byte length |
-| `0x14` | `u32` | UTF-16LE description byte length |
+| `0x14` | `u16` | UTF-16LE description byte length |
+| `0x16` | `u16` | not interpreted; nonzero in some files, so it is not part of the description length |
 | `0x20` | bytes | model name followed by description |
 
 Odd UTF-16 lengths, invalid UTF-16, undersized entries, overflow, trailing

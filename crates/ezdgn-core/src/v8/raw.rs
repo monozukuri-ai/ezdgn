@@ -629,8 +629,9 @@ fn parse_model_index(
         let model_id = read_u64(header, 8).unwrap_or_default();
         let entry_size = usize::from(read_u16(header, 16).unwrap_or_default());
         let name_bytes = usize::from(read_u16(header, 18).unwrap_or_default());
-        let description_bytes =
-            usize::try_from(read_u32(header, 20).unwrap_or_default()).unwrap_or(usize::MAX);
+        // The description length is a u16 like the entry and name lengths;
+        // bytes 22..24 are a separate field and are not part of it.
+        let description_bytes = usize::from(read_u16(header, 20).unwrap_or_default());
         if entry_size < MODEL_INDEX_ENTRY_HEADER_BYTES {
             return Err(model_index_error(offset + 16, "entry size is too small"));
         }
@@ -1767,6 +1768,41 @@ mod tests {
             parse_model_index(&header, options),
             Err(DgnError::V8ObjectLimitExceeded { limit: 0 })
         ));
+    }
+
+    #[test]
+    fn model_index_reads_a_16_bit_description_length() {
+        for (description, field_after_length) in [("", 0xbeef_u16), ("d", 0x1234)] {
+            let name: Vec<u8> = "m".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let text: Vec<u8> = description
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let mut bytes = Vec::new();
+            bytes.extend(MODEL_INDEX_MAGIC.to_le_bytes());
+            bytes.extend(4_u32.to_le_bytes());
+            bytes.extend(1_u32.to_le_bytes());
+            bytes.extend(0_u32.to_le_bytes());
+            bytes.extend(0x0001_0000_u32.to_le_bytes());
+            bytes.extend(0_u32.to_le_bytes());
+            bytes.extend(0_u64.to_le_bytes());
+            bytes.extend(
+                u16::try_from(32 + name.len() + text.len())
+                    .unwrap()
+                    .to_le_bytes(),
+            );
+            bytes.extend(u16::try_from(name.len()).unwrap().to_le_bytes());
+            bytes.extend(u16::try_from(text.len()).unwrap().to_le_bytes());
+            bytes.extend(field_after_length.to_le_bytes());
+            bytes.extend(0_u64.to_le_bytes());
+            bytes.extend(name);
+            bytes.extend(text);
+
+            let entries = parse_model_index(&bytes, V8ScanOptions::default()).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "m");
+            assert_eq!(entries[0].description, description);
+        }
     }
 
     #[test]

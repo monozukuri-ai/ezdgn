@@ -36,7 +36,10 @@ impl DesignSettings {
     #[must_use]
     pub fn scale(self) -> Option<f64> {
         let denominator = self.uor_per_master();
-        (denominator != 0).then(|| 1.0 / denominator as f64)
+        if denominator == 0 {
+            return None;
+        }
+        Some(1.0 / denominator as f64)
     }
 
     /// Global origin expressed in master units.

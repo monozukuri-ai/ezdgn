@@ -26,7 +26,6 @@ from .entities import (
     LineString,
     Shape,
     Text,
-    _DEFAULT_V7_COLORS,
 )
 from .v8 import V8Document, V8Element, V8ElementData, V8Model
 
@@ -542,6 +541,7 @@ class _V8Renderer(_Renderer):
     def __init__(self, *, drawing: V8Document, **options: Any) -> None:
         super().__init__(drawing=drawing, **options)  # type: ignore[arg-type]
         self.drawing = drawing  # type: ignore[assignment]
+        self.colors = drawing.colors
         self._mesh_paths: dict[StrokeKey, list[Any]] = {}
         self._mesh_path_edges: dict[StrokeKey, int] = {}
 
@@ -555,7 +555,7 @@ class _V8Renderer(_Renderer):
 
     def _element(self, model: V8Model, element: V8Element) -> None:
         data = element.data
-        style = self._style(element)
+        style = self._style(model, element)
         if data.kind in {
             "LINE",
             "LINE_STRING",
@@ -734,10 +734,9 @@ class _V8Renderer(_Renderer):
             transform.transform_path(path)
         )
 
-    @staticmethod
-    def _style(element: V8Element) -> BasicStyle:
+    def _style(self, model: V8Model, element: V8Element) -> BasicStyle:
         color_index = element.common.color_index
-        rgb = _DEFAULT_V7_COLORS[color_index] if color_index < 256 else None
+        rgb = self.colors.for_element(model, element).rgb
         return BasicStyle(
             color_index=color_index,
             line_style=element.common.line_style,

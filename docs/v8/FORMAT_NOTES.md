@@ -284,12 +284,42 @@ mostly quadrilaterals, and every index was in range. The decoded `Mesh` keeps
 the points (UOR and master) and the loops as zero-based indices with edge
 visibility. A mesh of another style, or whose components do not form a valid
 indexed face-loop mesh, stays an unknown complex element.
-The supported layout is the four-component XYZ/point-index matrix pair above;
-other column counts and missing or extra components remain unknown. Empty
-meshes and face loops with fewer than three indices also remain unknown.
-The decoded point count is bounded by `max_vertices` before allocating points.
-The current mesh tests use constructed records; the private OpenRail corpus
-reported by the contributor is not included in the regression fixtures.
+The supported matrix pair can also span several records. Issue #13 reports
+this in nine private civil drawings. The reader requires the full declared
+child count and the sequence 101 (three columns), one or more 103 records,
+101 (one column), then one or more 102 records. Each matrix header declares
+zero children. Scalar streams continue across record boundaries, even partway
+through an XYZ triple or a signed face loop. Deleted or nested components,
+incomplete triples and invalid faces leave the mesh unknown. The aggregate
+point limit is `max_vertices`. The aggregate index scalar limit, including
+separators, is `16 * max_vertices`. Public regression tests use constructed
+whole-file records for these variants.
+
+## Display flags and color resources
+
+The raw scanner retains the low 16 bits of the stored type word in
+`element_type`, including the reported deletion bit `0x8000`. A flagged
+record may therefore have an unknown semantic kind. Active traversal tests
+the raw flag and prunes descendants. The element invisibility bit reported
+in #15 is `0x0080` in the geometry word at `0x28`. A parent can hide its
+children. The separate properties word at `0x24` and per-edge mesh flags have
+other meanings. Tests exercise these policies with synthetic records.
+
+The checked-in GDAL drawing has a named auxiliary entry of type
+`0x57090000`, version 3. A little-endian 32-bit uncompressed byte length
+precedes a complete zlib stream containing UTF-16LE `ExtendedColors` XML.
+Its two RGB entries are (255, 200, 150) and (200, 255, 150). The upper 24 bits
+of a direct color word select a one-based extended entry, and the low byte
+selects a palette index. Inheritance sentinels take precedence. The decoder
+accepts up to 4 MiB of XML, rejecting an unsupported entry layout as a whole.
+
+Issue #14 reports a non-deleted type-5 named palette with at least 802
+primary bytes. Byte 34 starts the background RGB triple (index 255). Byte
+37 starts the triples for 0 through 254. This layout is tested with
+constructed data. The three public drawings checked during review had no
+such palette. With no stored palette the preview uses the built-in DGN
+colors. Multiple stored palettes or extended tables have unresolved
+ownership. Their positions in the file do not determine an active table.
 
 ## Level table entries
 
@@ -320,6 +350,11 @@ the color index on the MicroStation file and was 0 on the DWG conversion;
 use `0xffffffff` (ByLevel) and `0xfffffffe` (ByCell) in their symbology words.
 
 ### Level tables
+
+The raw header's model ID matches the index model ID in the checked-in GDAL
+drawing but differs in both public Safe Software drawings. Each has only one
+level table. These samples establish neither a reference owner mapping nor a
+saved level display/lock state. See issues #16 and #17.
 
 In the checked-in fixture the level entry is a component that directly follows
 a type-96 header object in the same named page, and the header's `level` word

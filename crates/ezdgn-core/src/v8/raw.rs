@@ -155,6 +155,12 @@ impl V8RawObject {
 }
 
 impl V8RawObject {
+    /// Deletion marker in the stored type word. The raw type retains this bit.
+    #[must_use]
+    pub const fn is_deleted(&self) -> bool {
+        self.type_and_flags & 0x8000 != 0
+    }
+
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[self.byte_range.clone()]

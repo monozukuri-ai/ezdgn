@@ -60,6 +60,7 @@ from .raw import (
     detect_format,
     scan_records,
 )
+from .v8_colors import V8Color, V8Colors
 from .writer import DgnAttributes, Modelspace, V7Document, V7WriteEntity, new
 from .v8 import (
     DEFAULT_MAX_CFB_ENTRIES,
@@ -218,6 +219,8 @@ __all__ = [
     "V8AuxiliaryEntry",
     "V8AuxiliaryPage",
     "V8AuxiliaryRecord",
+    "V8Color",
+    "V8Colors",
     "V8CommonHeader",
     "V8ContainerInfo",
     "V8Document",

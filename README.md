@@ -271,9 +271,39 @@ one, `document.levels` lists the entries of all of them in file order and
 `header` object that opens it (`None` for entries that follow no level table
 header), its `levels`, and `level(level_id)` for a lookup in that table alone.
 `document.level_candidates(level_id)` returns the entry of every table that
-defines the ID, so a caller can tell an unambiguous level from one that the
-tables name differently. `ezdgn.v8.level_tables(raw)` does the same grouping
-on a raw scan. The reader does not decide which table is the file's own.
+defines the ID. `document.level_table_candidates(level_id)` returns the matching
+tables and their headers. A single match identifies a definition, but model or
+reference ownership still requires independent context. `ezdgn.v8.level_tables(raw)` does the same
+grouping on a raw scan. The reader does not decide which table is the file's own.
+
+### V8 traversal and color
+
+`model.elements` retains the stored graphical records. The existing
+`entities`, `all_entities` and `query()` select by kind and hierarchy. For
+export, `model.iter_active_elements()` skips deleted elements and their entire
+branches. Pass `visible_only=True` to also skip invisible branches. Both
+walks include non-drawable components. `element.is_deleted` and
+`element.is_invisible` report the element's own flags.
+`model.is_effectively_invisible(element)` also checks its ancestors.
+Use `ezdgn.v8.level_tables(document.raw, active_only=True)` for live level
+entries. Saved level display masks and lock settings remain unknown.
+
+```python
+colors = document.colors
+for model in document.models:
+    for element in model.iter_active_elements(visible_only=True):
+        if element.is_drawable:
+            color = colors.for_element(model, element)
+            print(element.common.element_id, color.word, color.mode, color.rgb, color.diagnostics)
+```
+
+Supply `level_table=table` to `for_element()` when the owning table is known.
+It follows ByCell through parent elements, including a parent with ByLevel
+color. `colors.resolve(level.color_index)` also accepts an individual stored
+word. For an unavailable extended entry it uses the low-byte palette color
+and records a diagnostic. Missing inheritance context and ambiguous stored
+palettes can leave `rgb` as `None`. The XY preview uses these color resources
+and continues to traverse the stored graphical elements.
 
 Shared-cell definitions are read on request, because a file can hold many
 more definition components than drawn elements:

@@ -53,6 +53,14 @@ pub struct V8CommonHeader {
     pub attribute_length: usize,
 }
 
+impl V8CommonHeader {
+    /// Invisibility stored on this element, before container inheritance.
+    #[must_use]
+    pub const fn is_invisible(&self) -> bool {
+        self.geometry_flags & 0x0080 != 0
+    }
+}
+
 /// One point retained in both stored UOR and transformed master units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct V8Point {
@@ -541,6 +549,27 @@ impl V8Model {
             .filter(|element| element.data.is_drawable())
     }
 
+    /// Walk live branches in storage order. When requested, prune invisible
+    /// branches too. Matrix records and other non-drawable children are included.
+    pub fn active_elements(&self, visible_only: bool) -> impl Iterator<Item = &V8Element> {
+        let mut roots = self.elements.iter().filter(|e| e.is_top_level());
+        let mut pending = Vec::new();
+        std::iter::from_fn(move || loop {
+            let element = pending.pop().or_else(|| roots.next())?;
+            if element.raw.is_deleted() || (visible_only && element.common.is_invisible()) {
+                continue;
+            }
+            pending.extend(
+                element
+                    .child_indices
+                    .iter()
+                    .rev()
+                    .filter_map(|&i| self.elements.get(i)),
+            );
+            return Some(element);
+        })
+    }
+
     pub fn children<'a>(
         &'a self,
         element: &'a V8Element,
@@ -827,6 +856,7 @@ fn decode_objects<'a>(
             // writer-specific payloads shorter than a graphical element)
             // must not reject the model; the enclosing header still gets its
             // decodable children, everything else stays a raw child.
+            Err(error @ DgnError::V8VertexLimitExceeded { .. }) => return Err(error),
             Err(_) if raw.role.is_component() => V8ElementData::Unknown,
             // 1要素のジオメトリが壊れている(実ファイル: 頂点1個の線列)だけなら、その要素を
             // Unknown にしてモデル全体は読む。オブジェクトの枠は生走査で検証済みなので、
@@ -1675,95 +1705,121 @@ fn indexed_face_loop_mesh(
     metadata: &V8ModelMetadata,
     max_vertices: usize,
 ) -> Result<Option<IndexedFaceLoopMesh>, DgnError> {
-    // Only the observed XYZ and point-index matrix pair is supported. Do not
-    // guess when a different matrix layout or incomplete hierarchy is present.
-    let [point_header, point_data, index_header, index_data] =
-        elements[index].child_indices.as_slice()
-    else {
-        return Ok(None);
-    };
-    let (
-        V8ElementData::MatrixHeader {
-            child_count: 0,
-            columns: 3,
-        },
-        V8ElementData::MatrixDoubleData {
-            values: coordinates,
-        },
-        V8ElementData::MatrixHeader {
-            child_count: 0,
-            columns: 1,
-        },
-        V8ElementData::MatrixIntegerData { values: indices },
-    ) = (
-        &elements[*point_header].data,
-        &elements[*point_data].data,
-        &elements[*index_header].data,
-        &elements[*index_data].data,
-    )
-    else {
-        return Ok(None);
-    };
-    if coordinates.is_empty() || coordinates.len() % POINT_COMPONENTS != 0 {
+    let mesh = &elements[index];
+    let children = &mesh.child_indices;
+    if mesh.data.declared_child_count() != Some(children.len())
+        || children
+            .iter()
+            .any(|&i| elements[i].raw.is_deleted() || !elements[i].child_indices.is_empty())
+    {
         return Ok(None);
     }
-    let point_count = coordinates.len() / POINT_COMPONENTS;
-    if point_count > max_vertices {
-        return Err(DgnError::V8VertexLimitExceeded {
-            element_id: elements[index].common.element_id,
-            actual: point_count,
-            limit: max_vertices,
+    let mut parts = children.iter().map(|&i| &elements[i].data).peekable();
+    if !matches!(
+        parts.next(),
+        Some(V8ElementData::MatrixHeader {
+            child_count: 0,
+            columns: 3
+        })
+    ) {
+        return Ok(None);
+    }
+    let mut coordinates = Vec::new();
+    while let Some(V8ElementData::MatrixDoubleData { values }) = parts.peek() {
+        coordinates.push(values.as_slice());
+        parts.next();
+    }
+    if !matches!(
+        parts.next(),
+        Some(V8ElementData::MatrixHeader {
+            child_count: 0,
+            columns: 1
+        })
+    ) {
+        return Ok(None);
+    }
+    let mut indices = Vec::new();
+    for part in parts {
+        let V8ElementData::MatrixIntegerData { values } = part else {
+            return Ok(None);
+        };
+        indices.push(values.as_slice());
+    }
+    let coordinate_count: usize = coordinates.iter().map(|chunk| chunk.len()).sum();
+    if coordinate_count == 0 || coordinate_count % POINT_COMPONENTS != 0 {
+        return Ok(None);
+    }
+    let point_count = coordinate_count / POINT_COMPONENTS;
+    let index_count = indices.iter().map(|chunk| chunk.len()).sum();
+    for (actual, limit) in [
+        (point_count, max_vertices),
+        (
+            index_count,
+            max_vertices.saturating_mul(MATRIX_VALUES_PER_VERTEX_LIMIT),
+        ),
+    ] {
+        if actual > limit {
+            return Err(DgnError::V8VertexLimitExceeded {
+                element_id: mesh.common.element_id,
+                actual,
+                limit,
+            });
+        }
+    }
+    let index_values = indices.iter().flat_map(|chunk| chunk.iter().copied());
+    let Some(faces) = face_loops(index_values, point_count) else {
+        return Ok(None);
+    };
+    let mut scalars = coordinates.into_iter().flatten().copied();
+    let mut points = Vec::with_capacity(point_count);
+    while let (Some(x), Some(y), Some(z)) = (scalars.next(), scalars.next(), scalars.next()) {
+        let uor = V8Point3::new(x, y, z);
+        points.push(V8Point {
+            uor,
+            master: metadata.to_master(uor),
         });
     }
-    let Some(faces) = face_loops(indices, point_count) else {
-        return Ok(None);
-    };
-    let points: Vec<V8Point> = coordinates
-        .chunks_exact(POINT_COMPONENTS)
-        .map(|xyz| {
-            let uor = V8Point3::new(xyz[0], xyz[1], xyz[2]);
-            V8Point {
-                uor,
-                master: metadata.to_master(uor),
-            }
-        })
-        .collect();
     Ok(Some(IndexedFaceLoopMesh { points, faces }))
 }
 
-/// Split the index values into face loops. `None` when a loop has fewer than
-/// three points, an index lies outside the points, or there is no face.
-fn face_loops(indices: &[i32], point_count: usize) -> Option<V8MeshFaces> {
-    let loops = || {
-        indices
-            .split(|&value| value == 0)
-            .filter(|face| !face.is_empty())
-    };
+/// A record boundary can split a loop. Only a zero or the end of the
+/// complete matrix terminates it. Count first to allocate the final buffers.
+fn face_loops(
+    indices: impl Iterator<Item = i32> + Clone,
+    point_count: usize,
+) -> Option<V8MeshFaces> {
     let mut face_count = 0;
     let mut index_count = 0;
-    for face in loops() {
-        if face.len() < MESH_FACE_MIN_POINTS {
-            return None;
+    let mut length = 0;
+    for value in indices.clone().chain(std::iter::once(0)) {
+        if value != 0 {
+            if value.unsigned_abs() as usize > point_count {
+                return None;
+            }
+            length += 1;
+        } else if length != 0 {
+            if length < MESH_FACE_MIN_POINTS {
+                return None;
+            }
+            face_count += 1;
+            index_count += length;
+            length = 0;
         }
-        face_count += 1;
-        index_count += face.len();
     }
-    if face_count == 0 {
+    if face_count == 0 || u32::try_from(index_count).is_err() {
         return None;
     }
     let mut faces = V8MeshFaces::with_capacity(face_count, index_count);
-    for face in loops() {
-        for &value in face {
-            let point_index = value.unsigned_abs().checked_sub(1)?;
-            if usize::try_from(point_index).ok()? >= point_count {
-                return None;
-            }
-            faces.point_indices.push(point_index);
+    for value in indices.chain(std::iter::once(0)) {
+        if value != 0 {
+            faces.point_indices.push(value.unsigned_abs() - 1);
             faces.visible_edges.push(value > 0);
+        } else {
+            let end = u32::try_from(faces.point_indices.len()).ok()?;
+            if faces.offsets.last() != Some(&end) {
+                faces.offsets.push(end);
+            }
         }
-        faces
-            .offsets
-            .push(u32::try_from(faces.point_indices.len()).ok()?);
     }
     Some(faces)
 }
@@ -3789,6 +3845,136 @@ mod tests {
         assert!(elements[1..].iter().all(|child| !child.data.is_drawable()));
     }
 
+    fn split_matrix(record: &[u8], width: usize, after: usize) -> [Vec<u8>; 2] {
+        let (left, right) = record[MATRIX_VALUES_OFFSET..].split_at(width * after);
+        [left, right].map(|values| {
+            let mut chunk = record[..MATRIX_VALUES_OFFSET].to_vec();
+            chunk.extend(values);
+            let words = (chunk.len() / 2) as u32;
+            let count = (values.len() / width) as u32;
+            write_u32(&mut chunk, 4, words);
+            write_u32(&mut chunk, 8, words);
+            write_u32(&mut chunk, 0x68, count);
+            write_u32(&mut chunk, 0x6c, count);
+            chunk
+        })
+    }
+
+    #[test]
+    fn split_matrix_records_keep_the_same_geometry_and_signed_edges() {
+        let mut base = mesh_records();
+        // The last vertex has the first vertex's coordinates but a distinct index.
+        write_f64(&mut base[2], MATRIX_VALUES_OFFSET + 11 * 8, 0.0);
+        let mut model = model_header();
+        write_f64(&mut model, 4 + 0xc8, 3000.0);
+        write_f64(&mut model, 4 + MODEL_UOR_PER_MASTER_OFFSET, 125.0);
+        let read = |records: &[Vec<u8>]| {
+            read_v8(&dgn_with_objects(&model, records), V8ScanOptions::default()).unwrap()
+        };
+        let original = read(&base);
+        let V8ElementData::Mesh { points, faces, .. } = &original.models[0].elements[0].data else {
+            panic!()
+        };
+        assert_eq!(points[1].master.x, -16.0);
+        assert_eq!(points.len(), 4);
+        assert_eq!(points[0], points[3]);
+        assert_eq!(faces.get(1).unwrap().point_indices, [0, 3, 1]);
+        for (split_points, split_indices) in [(true, false), (false, true), (true, true)] {
+            let mut records = base.clone();
+            if split_indices {
+                records.splice(4..5, split_matrix(&base[4], 4, 2));
+            }
+            if split_points {
+                records.splice(2..3, split_matrix(&base[2], 8, 1));
+            }
+            let children = (records.len() - 1) as u32;
+            write_u32(&mut records[0], 0x68, children);
+            let result = read(&records);
+            let V8ElementData::Mesh {
+                points: actual,
+                faces: loops,
+                ..
+            } = &result.models[0].elements[0].data
+            else {
+                panic!()
+            };
+            assert_eq!(actual, points);
+            assert_eq!(loops, faces);
+
+            write_u32(&mut records[0], 0x68, children + 1);
+            assert!(matches!(
+                read(&records).models[0].elements[0].data,
+                V8ElementData::UnknownComplex { .. }
+            ));
+            write_u32(&mut records[0], 0x68, children);
+            records[2][1] |= 0x80;
+            let result = read(&records);
+            assert!(result.models[0].elements[2].raw.is_deleted());
+            assert!(matches!(
+                result.models[0].elements[0].data,
+                V8ElementData::UnknownComplex { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn active_walk_prunes_flagged_mesh_header_and_keeps_independent_siblings() {
+        for deleted in [false, true] {
+            let mut records = mesh_records();
+            if deleted {
+                records[0][1] |= 0x80;
+            } else {
+                records[0][0x28] |= 0x80;
+            }
+            // Standalone second mesh with no invisibility flag on its geometry word.
+            let mut second = mesh_records();
+            second[0][0x24] |= 0x80;
+            records.extend(second);
+            let document = read_v8(
+                &dgn_with_objects(&model_header(), &records),
+                V8ScanOptions::default(),
+            )
+            .unwrap();
+            let model = &document.models[0];
+            assert_eq!(model.elements.len(), 10);
+            assert_eq!(model.elements[0].raw.is_deleted(), deleted);
+            assert_eq!(model.elements[0].common.is_invisible(), !deleted);
+            assert_eq!(model.elements[1].parent_index, Some(0));
+            assert_eq!(
+                model.active_elements(false).count(),
+                if deleted { 5 } else { 10 }
+            );
+            assert_eq!(
+                model
+                    .active_elements(true)
+                    .map(|e| e.index)
+                    .collect::<Vec<_>>(),
+                [5, 6, 7, 8, 9]
+            );
+        }
+    }
+
+    #[test]
+    fn mesh_limits_include_every_matrix_chunk() {
+        let mut records = mesh_records();
+        let chunk = records[4].clone();
+        // Each index chunk is within the limit of 4 * 16 scalars.
+        records.extend(std::iter::repeat_n(chunk, 8));
+        write_u32(&mut records[0], 0x68, 12);
+        let options = V8ScanOptions {
+            max_vertices: 4,
+            ..V8ScanOptions::default()
+        };
+        assert!(matches!(
+            read_v8(&dgn_with_objects(&model_header(), &records), options),
+            Err(DgnError::V8VertexLimitExceeded {
+                actual: 72,
+                limit: 64,
+                ..
+            })
+        ));
+    }
+
     #[test]
     fn mesh_points_obey_the_configured_vertex_limit() {
         let options = V8ScanOptions {
@@ -3823,7 +4009,7 @@ mod tests {
     fn face_loops_are_contiguous_arrays_with_one_offset_per_face() {
         // A triangle with a hidden edge, an empty loop, a quadrilateral, and
         // a last loop without its terminating zero.
-        let faces = face_loops(&[1, 2, -3, 0, 0, 4, 3, 2, 1, 0, 2, -4, 5], 5).unwrap();
+        let faces = face_loops([1, 2, -3, 0, 0, 4, 3, 2, 1, 0, 2, -4, 5].into_iter(), 5).unwrap();
         assert_eq!(faces.len(), 3);
         assert!(!faces.is_empty());
         assert_eq!(faces.offsets(), [0, 3, 7, 10]);

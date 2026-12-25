@@ -76,6 +76,17 @@ def test_mesh_plot_hides_edges_and_draws_shared_edges_once(
     plt.close(figure)
 
 
+def test_mesh_plot_uses_the_drawing_extended_color(mesh_document: ezdgn.V8Document) -> None:
+    mesh = mesh_document.models[0].elements[0]
+    document = with_elements(mesh_document, moved_mesh(mesh, 0, color_index=0x101))
+    figure, axes = ezdgn.plot(document)
+    try:
+        (patch,) = axes.patches
+        assert patch.get_edgecolor() == pytest.approx((1, 200 / 255, 150 / 255, 1))
+    finally:
+        plt.close(figure)
+
+
 def test_mesh_edge_path_is_one_path_of_visible_edges(
     mesh_document: ezdgn.V8Document,
 ) -> None:

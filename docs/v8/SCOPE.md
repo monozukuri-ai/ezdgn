@@ -67,7 +67,8 @@ This milestone does not support:
 - full B-spline knot/weight/surface semantics;
 - transformed shared-cell instance expansion (the definitions and the
   placement rule are available; the reader does not copy components into the
-  model) and ByCell symbology resolution;
+  model), ByCell symbology across shared-cell instances, and inherited
+  line weight/style; the Python color resolver follows enclosing model elements;
 - product-specific custom objects, schema text, typed or converted Item Type
   values, item instance layouts other than the recorded one (nested elements,
   wider counts and lengths), business properties, or other XAttribute payload

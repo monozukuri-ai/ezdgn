@@ -9,7 +9,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import pairwise
-from typing import Any, Iterator, Literal, TypeAlias, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Iterator, Literal, TypeAlias, TypeVar, cast, overload
 
 from ._core import (
     DEFAULT_MAX_CFB_ENTRIES,
@@ -43,6 +43,9 @@ from ._core import read_v8_document as _read_v8_document
 from ._core import read_v8_shared_cells as _read_v8_shared_cells
 from ._core import scan_v8_object_records as _scan_v8_object_records
 from .raw import DEFAULT_MAX_FILE_SIZE_BYTES, DgnSource, _read_all, _validate_limit
+
+if TYPE_CHECKING:
+    from .v8_colors import V8Colors
 
 Point3: TypeAlias = tuple[float, float, float]
 Point3I64: TypeAlias = tuple[int, int, int]
@@ -149,6 +152,11 @@ class V8RawObject:
     element_id: int | None
     model_id: int | None
     raw_bytes: bytes
+
+    @property
+    def is_deleted(self) -> bool:
+        """Whether the stored type word carries the deletion marker."""
+        return bool(self.type_and_flags & 0x8000)
 
     @property
     def primary_bytes(self) -> bytes:
@@ -892,6 +900,15 @@ class V8Element:
         return self.common.level
 
     @property
+    def is_invisible(self) -> bool:
+        """This element's own invisibility flag in the common geometry word."""
+        return bool(self.common.geometry_flags & 0x0080)
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.raw.is_deleted
+
+    @property
     def is_top_level(self) -> bool:
         return self.parent_index is None
 
@@ -1031,6 +1048,28 @@ class V8Model:
         normalized = kind.strip().upper().replace("-", "_").replace(" ", "_")
         return tuple(element for element in self.entities if element.kind == normalized)
 
+    def is_effectively_invisible(self, element: V8Element) -> bool:
+        """Include invisibility inherited from any enclosing element."""
+        while not element.is_invisible:
+            parent = self.parent(element)
+            if parent is None:
+                return False
+            element = parent
+        return True
+
+    def iter_active_elements(self, *, visible_only: bool = False) -> Iterator[V8Element]:
+        """Walk all live branches in stored order, optionally pruning invisible ones."""
+        for root in self.elements:
+            if not root.is_top_level:
+                continue
+            pending = [root]
+            while pending:
+                element = pending.pop()
+                if element.is_deleted or (visible_only and element.is_invisible):
+                    continue
+                yield element
+                pending.extend(self.elements[i] for i in reversed(element.child_indices))
+
     def parent(self, element: V8Element) -> V8Element | None:
         if element.parent_index is None:
             return None
@@ -1080,11 +1119,13 @@ class V8LevelTable:
     header: V8RawObject | None
     levels: tuple[V8Level, ...]
 
-    def level(self, level_id: int) -> V8Level | None:
-        """The first entry of this table with ``level_id``, if it defines one."""
+    def level(self, level_id: int, *, active_only: bool = False) -> V8Level | None:
+        """The first matching entry in this table, optionally excluding deleted records."""
 
+        if active_only and self.header is not None and self.header.is_deleted:
+            return None
         for item in self.levels:
-            if item.level_id == level_id:
+            if item.level_id == level_id and not (active_only and item.raw.is_deleted):
                 return item
         return None
 
@@ -1117,7 +1158,7 @@ def level_table(raw: V8RawDocument) -> tuple[V8Level, ...]:
     return tuple(levels)
 
 
-def level_tables(raw: V8RawDocument) -> tuple[V8LevelTable, ...]:
+def level_tables(raw: V8RawDocument, *, active_only: bool = False) -> tuple[V8LevelTable, ...]:
     """Group the level-table entries of a scanned document by their table.
 
     The named objects are read in file order, across pages. A type-96 header
@@ -1126,14 +1167,29 @@ def level_tables(raw: V8RawDocument) -> tuple[V8LevelTable, ...]:
     joins the table that is open, or starts a table without a header when none
     is. Any other object that is not a component ends the open table. Tables
     are never merged, so the entries of all tables, in order, are
-    ``level_table(raw)``.
+    ``level_table(raw)``. With ``active_only=True``, deleted entries and
+    entries of a deleted table are skipped.
     """
 
     tables: list[tuple[V8RawObject | None, list[V8Level]]] = []
     table_is_open = False
+    deleted_group = False
     for page in raw.named_pages:
         for item in page.objects:
-            if _is_level_entry(item):
+            entry = _is_level_entry(item)
+            if active_only:
+                # A scanned deleted record retains the marker in element_type.
+                entry = (
+                    (item.element_type & 0x7FFF) == LEVEL_TABLE_ELEMENT_TYPE
+                    and item.level == LEVEL_TABLE_KIND
+                )
+                if not entry and item.role not in _COMPONENT_ROLES:
+                    deleted_group = item.is_deleted
+                    if deleted_group:
+                        table_is_open = False
+                if deleted_group or item.is_deleted:
+                    continue
+            if entry:
                 if not table_is_open:
                     tables.append((None, []))
                     table_is_open = True
@@ -1351,6 +1407,13 @@ class V8Document:
         return tuple(element for model in self.models for element in model.entities)
 
     @property
+    def colors(self) -> V8Colors:
+        """Decode color tables on demand. Reuse the result for a whole export."""
+        from .v8_colors import V8Colors
+
+        return V8Colors.from_raw(self.raw)
+
+    @property
     def levels(self) -> tuple[V8Level, ...]:
         """The level table (``0.2.8``): an entry per defined level, in file order."""
 
@@ -1383,6 +1446,11 @@ class V8Document:
 
         found = (table.level(level_id) for table in self.level_tables)
         return tuple(item for item in found if item is not None)
+
+    def level_table_candidates(self, level_id: int, *, active_only: bool = False) -> tuple[V8LevelTable, ...]:
+        """Return the tables containing this ID, in file order, with their raw headers."""
+        tables = level_tables(self.raw, active_only=active_only)
+        return tuple(table for table in tables if table.level(level_id) is not None)
 
     @property
     def tag_sets(self) -> tuple[V8TagSet, ...]:

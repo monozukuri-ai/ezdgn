@@ -223,6 +223,9 @@ def test_candidates_list_the_entry_of_each_table_that_defines_the_id() -> None:
     assert own.level(70).name == "Track"
     assert attached.level(70).name == "Cable"
     assert attached.level(71) is None
+    assert document.level_table_candidates(70) == (own, attached)
+    assert document.level_table_candidates(71) == (document.level_tables[2],)
+    assert not document.level_table_candidates(72)
 
 
 def test_the_flat_level_list_and_lookup_keep_every_entry_in_file_order() -> None:
@@ -246,3 +249,23 @@ def test_the_flat_level_list_and_lookup_keep_every_entry_in_file_order() -> None
     assert document.level(70).name == "Track"
     assert document.level(71).name == "Lighting"
     assert document.level(72) is None
+
+
+def test_active_tables_skip_deleted_definitions_and_their_entries() -> None:
+    def deleted(item):
+        return replace(item, type_and_flags=item.type_and_flags | 0x8000,
+                       element_type=item.element_type | 0x8000)
+
+    raw = raw_document([
+        deleted(table_header()), entry(LIGHTING),
+        table_header(), deleted(entry(TRACK)), entry(CABLE), entry(DEFAULT),
+    ])
+    (active,) = level_tables(raw, active_only=True)
+    assert active.levels == level_table(raw)[1:]
+    assert active.level(70).name == "Cable"
+    assert active.level(71) is None
+    # Hand-constructed raw rows may carry the marker only in type_and_flags.
+    inactive = replace(active.levels[0], name="Old", raw=replace(active.levels[0].raw, type_and_flags=0x805F))
+    before_replacement = replace(active, levels=(inactive, *active.levels))
+    assert before_replacement.level(70).name == "Old"
+    assert before_replacement.level(70, active_only=True).name == "Cable"

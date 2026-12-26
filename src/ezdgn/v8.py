@@ -42,6 +42,7 @@ from ._core import inspect_v8_cfb as _inspect_v8_cfb
 from ._core import read_v8_document as _read_v8_document
 from ._core import read_v8_shared_cells as _read_v8_shared_cells
 from ._core import scan_v8_object_records as _scan_v8_object_records
+from .dimension import DimensionDefinition, definition_from_core
 from .raw import DEFAULT_MAX_FILE_SIZE_BYTES, DgnSource, _read_all, _validate_limit
 
 if TYPE_CHECKING:
@@ -862,6 +863,22 @@ class V8TagData(V8ElementData):
     value: str | int | None = None
     tag_set_element_id: int | None = None
     host_element_id: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class V8DimensionData(V8ElementData):
+    """The data of a type-33 dimension element.
+
+    ``definition`` holds the stored values of the dimension: reference
+    points, sizes, the directions of the dimension line and of the witness
+    lines, option blocks and text strings. ``anchor`` is its first point.
+
+    The kind is ``DIMENSION``. An element of type 36 reports the same kind
+    with an ``anchor`` only; it is a plain :class:`V8ElementData` and has no
+    ``definition``.
+    """
+
+    definition: DimensionDefinition | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1947,6 +1964,14 @@ def _element_data_from_core(row: dict[str, Any]) -> V8ElementData:
             tag_set_element_id=row["tag_set_element_id"],
             host_element_id=row["host_element_id"],
         )
+    if row.get("definition") is not None:
+        return V8DimensionData(
+            kind=row["kind"],
+            anchor=(
+                _point_from_core(row["anchor"]) if row["anchor"] is not None else None
+            ),
+            definition=definition_from_core(row["definition"]),
+        )
     return V8ElementData(
         kind=row["kind"],
         vertices=_points_from_core(row.get("vertices", ())),
@@ -2102,6 +2127,7 @@ __all__ = [
     "V8RawObject",
     "V8ScanLimits",
     "V8SharedCellDefinition",
+    "V8DimensionData",
     "V8TagData",
     "V8TagDefinition",
     "V8TagSet",

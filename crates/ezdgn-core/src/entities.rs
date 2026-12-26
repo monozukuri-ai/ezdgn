@@ -2,6 +2,9 @@
 
 use std::collections::HashSet;
 
+use crate::dimension::{
+    decode_v7_dimension, DimensionData, DimensionUnits, DIMENSION_ELEMENT_TYPE,
+};
 use crate::numbers::{decode_middle_endian_i32, decode_middle_endian_u32, decode_vax_d_f64};
 use crate::{
     decode_attribute_linkages, decode_common_header_lenient, decode_design_settings, scan_records,
@@ -337,6 +340,8 @@ pub enum ElementData2D<'a> {
     BSplineWeight(BSplineWeight2D),
     SharedCellDefinition(SharedCellDefinition2D),
     SharedCellInstance(SharedCellInstance2D),
+    /// Type-33 dimension element: the stored definition, not a picture.
+    Dimension(Box<DimensionData>),
     ColorTable(Box<ColorTable>),
     /// Control, application, and not-yet-supported element types retain their
     /// complete [`RawElementRef`] on the enclosing element.
@@ -366,6 +371,7 @@ impl ElementData2D<'_> {
             Self::BSplineCurve(_) => "BSPLINE_CURVE",
             Self::SharedCellDefinition(_) => "SHARED_CELL_DEFINITION",
             Self::SharedCellInstance(_) => "SHARED_CELL_INSTANCE",
+            Self::Dimension(_) => "DIMENSION",
             Self::BSplineWeight(_) => "BSPLINE_WEIGHT",
             Self::ColorTable(_) => "COLOR_TABLE",
             Self::Unsupported => "UNSUPPORTED",
@@ -391,6 +397,7 @@ impl ElementData2D<'_> {
                 | Self::Text(_)
                 | Self::BSplineSurface(_)
                 | Self::BSplineCurve(_)
+                | Self::Dimension(_)
         )
     }
 }
@@ -517,6 +524,13 @@ fn decode_element_data<'a>(
             ElementData2D::Unsupported,
             ElementData2D::SharedCellInstance,
         )),
+        // A dimension whose record does not hold the layout read here (and
+        // every dimension of a 3D design, whose layout has not been observed)
+        // stays Unsupported.
+        (DIMENSION_ELEMENT_TYPE, _) => Ok(decode_dimension(record, common_header, settings)
+            .map_or(ElementData2D::Unsupported, |data| {
+                ElementData2D::Dimension(Box::new(data))
+            })),
         (LINE, _) => {
             decode_line(record, common_header, linkages, settings).map(ElementData2D::Line)
         }
@@ -744,6 +758,22 @@ fn decode_shared_cell_instance(
         origin_uor,
         origin_master: transform_integer_point(settings, origin_uor),
     })
+}
+
+fn decode_dimension(
+    record: RawElementRef<'_>,
+    common_header: Option<CommonElementHeader>,
+    settings: DesignSettings,
+) -> Option<DimensionData> {
+    if settings.dimension != V7Dimension::Two {
+        return None;
+    }
+    let header = common_header?;
+    let units = DimensionUnits {
+        scale: settings.scale(),
+        origin_master: settings.global_origin_master().unwrap_or([0.0; 3]),
+    };
+    decode_v7_dimension(record.bytes, semantic_data_end(record, Some(header)), units)
 }
 
 fn decode_line(

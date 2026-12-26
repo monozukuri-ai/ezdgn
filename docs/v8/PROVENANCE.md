@@ -69,8 +69,9 @@ semantics.
 ### Independent public V8 verification files
 
 Two public support-example attachments were downloaded directly from Safe
-Software on 2026-07-29. They are used only as non-committed interoperability
-inputs and are not redistributed by this repository.
+Software on 2026-07-29, and a third on 2026-12-26. They are used only as
+non-committed interoperability inputs and are not redistributed by this
+repository.
 
 #### Water distribution mains
 
@@ -115,6 +116,29 @@ inputs and are not redistributed by this repository.
   `tests/python/test_v8_tags.py` reads the file when `EZDGN_PUBLIC_V8_DIR`
   names a folder that holds it and skips otherwise.
 
+#### Dimensions
+
+- Context page: [Handling MicroStation (DGN) Dimensions](https://support.safe.com/hc/en-us/articles/25407715284621)
+- Direct attachment: [dgndimensions.dgn](https://support.safe.com/hc/article_attachments/25435870937741)
+- Bytes: 64,000
+- SHA-256: `c5b3eea567bc0f2b17d03f4c4275304f4779c7ba2d36a57e0b549c602cbe630a`
+- Native observation (2026-12-26): one 2D `Default` / `Master Model`, 12
+  UOR/master, 374 graphical objects: 284 lines, 47 line strings, 27 shapes,
+  10 complex shapes and six type-33 dimension elements.
+- Dimension observation (2026-12-26, same bytes and hash): the six elements
+  decode as dimension definitions of version 11, five of type 1 with two
+  points and one of type 5 with three. Each holds one option block of kind
+  12. This file is the public evidence for the V8 layout of a 2D linear
+  dimension in `FORMAT_NOTES.md`: a picture laid out from the stored values
+  of each of the five occupies the stored range of the element within one
+  UOR, and their measured lengths (48, 43, 32.5, 10.0096 and 10 master
+  units) include the two values legible in the screenshot of the context
+  page. It does not exercise the V7 layout, 3D objects, leaders, dot
+  terminators, the block of kind 14 or text strings; `FORMAT_NOTES.md`
+  states the evidence for those. `tests/python/test_dimension.py` reads the
+  file when `EZDGN_PUBLIC_V8_DIR` names a folder that holds it and skips
+  otherwise.
+
 The descriptions and supplied application context are not treated as byte
 layout documentation. The files demonstrate that the model/page/object rules
 and text-node feature policy work beyond the GDAL baseline. Unknown custom
@@ -154,6 +178,14 @@ something that the reader already decodes in the same file; the table says
 which rows have no such check. A reviewer cannot reproduce those counts.
 Each such rule can be taken out, and its form left raw, if that is
 preferred.
+
+The dimension elements added on 2026-12-26 are a separate case. Their V8
+linear layout has the public evidence above. The V7 layout, leaders, the dot
+terminator, the block of kind 14 and the text strings were found on other
+real-world files that are not redistributed and are not the 90 files above.
+No byte, name, text or count from them is recorded in this repository;
+`FORMAT_NOTES.md` ("Dimension elements") says which rules these are and
+names the constructed tests that cover them.
 
 ### Repository observations
 

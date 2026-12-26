@@ -827,6 +827,140 @@ a tag, and tags stored as 3D are unresolved. The tag tests use constructed
 bytes; the public file is read by an optional test when it is present, and
 the real-world files are not included in the regression fixtures.
 
+## Dimension elements
+
+A dimension is a type-33 graphical object in V8 and a type-33 record in V7.
+It stores what a dimension is made from and no picture of it: a program lays
+the dimension line, the witness lines, the terminators and the text out when
+it draws. The reader returns the stored values (`DimensionDefinition`) and
+lays nothing out. A type-36 object is not a dimension element; it keeps the
+kind `DIMENSION` with an anchor only, as before.
+
+The byte layout is not publicly documented. The field names follow the
+attribute list of a third-party reader (the "Dimensions" page of the FME
+readers and writers documentation), which names the values and their ranges
+and does not say where they are stored.
+
+In a V8 object the fixed part ends at `0x130` and the points follow:
+
+| Offset | Type | Meaning |
+| ---: | --- | --- |
+| `0x78` | `f64` | scale: the factor applied to a measured length before it is written as text |
+| `0x84` | `u8` | version; 6, 8 and 11 were seen |
+| `0x85` | `u8` | dimension type |
+| `0x87` | `u8` | number of points |
+| `0x98` | `f64` | text width in UOR |
+| `0xa0` | `f64` | text height in UOR |
+| `0xa8` | `u32` | font |
+| `0xb8` | `u8` | accuracy of the primary text |
+| `0xb9` | `u8` | accuracy of the secondary text |
+| `0xc0` | nine `f64` | sizes in UOR, see below |
+| `0x108` | four `u16` | flag words, see below |
+| `0x110` | four `f64` | orientation, see below |
+| `0x130 + 48n` | 48 bytes | point `n` |
+
+A point is three `f64` (XYZ in UOR; a 2D object does not use the third), an
+`f64` offset at `+0x18` and a `u16` flag word at `+0x2a`. The other bytes of
+a point are not read. The offset of the first point of a linear dimension is
+the signed distance from the point to the dimension line, along the witness
+direction. The offset of a later point is the distance along the dimension
+line from the witness line of the previous point to the start of the text,
+and 0 when the text is placed by its justification.
+
+The nine sizes, in stored order: the gap between a point and the start of its
+witness line; the length of a witness line beyond the dimension line; the
+distance from the dimension line to the base of the text; a fourth value that
+is not read by name; the length of the dimension line outside a witness line
+when the terminators are placed outside; the length of a terminator along its
+line; its width across the line; and two more values that are not read by
+name.
+
+The four orientation values of a 2D object are `(base cos, witness cos, base
+sin, witness sin)`: the dimension line runs along the first and third value
+and the witness lines along the second and fourth. In a 3D object the four
+values are a quaternion. The reader returns them in stored order and gives no
+directions for a 3D object.
+
+Bits of the flag words that are read: bit `0x0010` of the first word keeps
+the zeros at the end of a measured value; bits 3 to 5 of the third word are
+the terminator at the first point of a linear dimension and bits 6 to 8 the
+terminator at the later points, where 1 is an arrowhead and 4 a dot; bits
+`0x0040` and `0x0080` of the fourth word draw the witness line of the first
+point and of the later points. In the flag word of a point, the bits `0x0800`
+and `0x0100` each attach one text string to the point.
+
+An accuracy code of 0 is no decimals. `0x81`, `0x82`, `0x84` and `0x88` are
+one to four decimals: the bit `0x80` and one bit for the number of decimals.
+`0x84` was seen for the secondary text only and is read by that pattern.
+Other codes were seen (`0x01`, `0x04`, `0x08`) and have no rule here.
+
+After the points come option blocks and then text strings. A block is
+`[words, kind, ...]` and spans `2 * words` bytes; a kind up to `0x20` is
+taken as a block. The reader returns each block whole. One block is read
+further: in a block of kind 14 the low four bits of the byte at `+4` are the
+terminator at the first point of a leader (type 53); a leader without that
+block has an arrowhead. A text string is preceded by the four bytes
+`ff fe 01 00` and closed by a zero byte. Bytes after the blocks that are not
+such strings are counted (`trailing_bytes`) and not read.
+
+A V7 2D record holds the same values in the same order, as narrower types.
+The offsets count from the start of the record, and the 32-bit integers of
+the dimension data are plain little-endian, unlike the middle-endian long of
+the element header and of the other element types:
+
+| Offset | Type | Meaning |
+| ---: | --- | --- |
+| 36 | VAX D `f64` | scale |
+| 46 | `u8` | version; 5, 6 and 7 were seen |
+| 47 | `u8` | dimension type |
+| 49 | `u8` | number of points |
+| 56 | `i32` | text width in UOR |
+| 60 | `i32` | text height in UOR |
+| 64 | `u8` | font |
+| 68 | `u8` | accuracy of the primary text |
+| 69 | `u8` | accuracy of the secondary text |
+| 72 | nine `i32` | sizes in UOR |
+| 108 | four `u16` | flag words |
+| 120 | four `i32` | orientation terms times 2^31; the largest positive integer stands for 1 |
+| `136 + 20n` | 20 bytes | point `n`: three `i32` XYZ, an `i32` offset at `+12`, a `u16` flag word at `+18` |
+
+The option blocks have the same form. A V7 text string has no mark: it is
+closed by a zero byte and padded to an even length. The dimension data ends
+where the attribute data of the record starts. A dimension of a V7 3D design
+has not been observed and stays unsupported.
+
+A dimension is not read, and stays an unknown or unsupported element with its
+exact bytes, when the object is too short for the fixed part and its points,
+when it has no point, or when one of its numbers is not finite.
+
+Public evidence is one file, the dimensions support example recorded in
+`PROVENANCE.md`: a V8 2D model with six dimension elements of version 11,
+five of type 1 and one of type 5. For the five linear dimensions, a picture
+laid out from the stored values (the dimension line at the offset of the first
+point, witness lines from the two sizes, arrowheads of the terminator sizes,
+and a text of the stored height above the line) occupies the range that the
+element stores for itself within one UOR on every side, and the measured
+lengths are the values the support article shows for them (48 and 10 are
+legible in its screenshot). `tests/python/test_dimension.py` reads the file
+when `EZDGN_PUBLIC_V8_DIR` names a folder that holds it.
+
+That file does not exercise the V7 layout, 3D objects, leaders (type 53),
+the dot terminator, the block of kind 14, text strings or the accuracy codes
+other than `0x88` and 0. Those rules have no public evidence. They were found
+in the same way, on real-world files that are not redistributed: a rule was
+stated and it was counted where a picture laid out from the values occupies
+the stored range of the element. No byte, name, text or count from those
+files is recorded here, and a reviewer cannot reproduce that check. The
+tests use made-up bytes only: the tests of `dimension.rs`,
+`a_type_33_object_is_a_dimension_with_its_stored_definition` and
+`a_type_33_object_that_does_not_hold_its_points_stays_unknown` in
+`v8/entity.rs`, and `tests/python/test_dimension.py`. Each rule can be taken
+out, and the element left raw, if that is preferred.
+
+Not read: the meaning of the other dimension types (angles, radii,
+ordinates), of the other flag bits and option blocks, tolerances, unit
+labels, and the layout of a V7 3D dimension.
+
 ## Rules that rest on confidential files
 
 Some rules above have no public evidence. Their evidence is a set of 90
@@ -862,8 +996,8 @@ that is preferred.
 ## Deliberately unresolved semantics
 
 The parser does not infer other product-specific XAttributes, custom schemas,
-typed Item Type values, full dimensions, or complete B-spline/surface
-definitions from names or isolated byte patterns. Those bytes remain
+typed Item Type values, the layout of a dimension, or complete
+B-spline/surface definitions from names or isolated byte patterns. Those bytes remain
 accessible through raw objects, linkages, and auxiliary records. New semantic
 mappings require another controlled observation and a malformed-input
 regression before this ledger is expanded.

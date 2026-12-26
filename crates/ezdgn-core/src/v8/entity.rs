@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::dimension::{decode_v8_dimension, DimensionData, DimensionUnits};
 use crate::DgnError;
 
 use super::item::{decode_v8_item_instances, V8ItemInstance, V8ItemInstances};
@@ -29,6 +30,7 @@ const SHARED_CELL_VALUES_OFFSET: usize = 0x70;
 const SHARED_CELL_VALUE_COUNT: usize = 15;
 const SHARED_CELL_RANGE_VALUES: usize = 6;
 const TAG_ELEMENT_TYPE: u16 = 37;
+const DIMENSION_ELEMENT_TYPE: u16 = 33;
 const TEXT_MULTIPLIER_TO_UOR: f64 = 6.0 / 1000.0;
 
 /// Display and identity fields shared by standard V8 graphical objects.
@@ -312,6 +314,13 @@ pub enum V8ElementData {
     Dimension {
         anchor: Option<V8Point>,
     },
+    /// A type-33 dimension element: the stored definition of a dimension.
+    /// `anchor` is its first point. It reports the kind `DIMENSION`, as the
+    /// anchor-only variant above does for type 36.
+    DimensionElement {
+        anchor: Option<V8Point>,
+        definition: Box<DimensionData>,
+    },
     /// A tag: one value of a tag set, attached to a host element or free.
     ///
     /// `value` is decoded for text and integer values only; `value_bytes`
@@ -369,7 +378,7 @@ impl V8ElementData {
             Self::SharedCellDefinition { .. } => "SHARED_CELL_DEFINITION",
             Self::BSplineCurve { .. } => "BSPLINE_CURVE",
             Self::BSplinePole { .. } => "BSPLINE_POLE",
-            Self::Dimension { .. } => "DIMENSION",
+            Self::Dimension { .. } | Self::DimensionElement { .. } => "DIMENSION",
             Self::Tag { .. } => "TAG",
             Self::Mesh { .. } => "MESH",
             Self::MatrixHeader { .. } => "MATRIX_HEADER",
@@ -1002,6 +1011,9 @@ fn decode_element(
             decode_shared_cell_definition(raw, linkages)
         }
         35 => decode_shared_cell(raw, metadata, linkages),
+        DIMENSION_ELEMENT_TYPE if !raw.role.is_header() => {
+            Ok(decode_dimension_element(raw, common, metadata))
+        }
         36 => decode_dimension(raw, common, metadata),
         TAG_ELEMENT_TYPE
             if !raw.role.is_header() && common.stored_dimension == V8Dimension::Two =>
@@ -1460,6 +1472,40 @@ fn decode_dimension(
         _ => None,
     };
     Ok(V8ElementData::Dimension { anchor })
+}
+
+/// A dimension element whose object does not hold the layout read here, or
+/// holds a number that is not finite, stays unknown, as it was before
+/// dimensions were read.
+fn decode_dimension_element(
+    raw: &V8RawObject,
+    common: &V8CommonHeader,
+    metadata: &V8ModelMetadata,
+) -> V8ElementData {
+    let origin = metadata.global_origin_uor;
+    let units = DimensionUnits {
+        scale: Some(metadata.scale),
+        origin_master: [
+            origin.x * metadata.scale,
+            origin.y * metadata.scale,
+            origin.z * metadata.scale,
+        ],
+    };
+    let three_d = common.stored_dimension == V8Dimension::Three;
+    match decode_v8_dimension(raw.primary_bytes(), three_d, units) {
+        Some(definition) => {
+            let first = definition.points[0].uor;
+            let uor = V8Point3::new(first[0], first[1], first[2]);
+            V8ElementData::DimensionElement {
+                anchor: Some(V8Point {
+                    uor,
+                    master: metadata.to_master(uor),
+                }),
+                definition: Box::new(definition),
+            }
+        }
+        None => V8ElementData::Unknown,
+    }
 }
 
 /// A tag whose stored value does not fit the primary bytes, or is longer
@@ -2434,6 +2480,95 @@ mod tests {
         assert_eq!(orientation, &[400.0, 60.0, half, 0.0, 0.0, -half]);
         assert_eq!(elements[0].data.quaternion(), Some([half, 0.0, 0.0, -half]));
         assert_eq!(elements[1].data.quaternion(), None);
+    }
+
+    /// A dimension element (type 33) from made-up values: two points and
+    /// the 2D orientation of a dimension line along X.
+    fn dimension_record(geometry_flags: u32, points: &[[f64; 3]]) -> Vec<u8> {
+        let size = 0x130 + points.len() * 48;
+        let mut record = vec![0; size];
+        write_u32(&mut record, 0, 0x1000_0021);
+        write_u32(&mut record, 4, (size / 2) as u32);
+        write_u32(&mut record, 8, (size / 2) as u32);
+        write_u32(&mut record, 0x0c, 64);
+        write_u64(&mut record, 0x10, 800);
+        write_u64(&mut record, 0x18, MODEL_ID);
+        write_u32(&mut record, 0x28, geometry_flags);
+        write_f64(&mut record, 0x78, 1.0);
+        record[0x84] = 11;
+        record[0x85] = 1;
+        record[0x87] = points.len() as u8;
+        write_f64(&mut record, 0x98, 200.0);
+        write_f64(&mut record, 0xa0, 250.0);
+        record[0xb8] = 0x82;
+        for (index, value) in [1.0, 0.0, 0.0, 1.0].iter().enumerate() {
+            write_f64(&mut record, 0x110 + index * 8, *value);
+        }
+        for (index, point) in points.iter().enumerate() {
+            for (axis, value) in point.iter().enumerate() {
+                write_f64(&mut record, 0x130 + index * 48 + axis * 8, *value);
+            }
+        }
+        write_f64(&mut record, 0x130 + 24, 750.0);
+        record
+    }
+
+    #[test]
+    fn a_type_33_object_is_a_dimension_with_its_stored_definition() {
+        let dgn = dgn_with_objects(
+            &model_header(),
+            &[dimension_record(
+                0,
+                &[[1000.0, 2000.0, 9.0], [4000.0, 2000.0, 9.0]],
+            )],
+        );
+        let document = read_v8(&dgn, V8ScanOptions::default()).unwrap();
+        let elements = &document.models[0].elements;
+        assert_eq!(elements[0].kind(), "DIMENSION");
+        let V8ElementData::DimensionElement { anchor, definition } = &elements[0].data else {
+            panic!("expected a dimension element, got {}", elements[0].kind());
+        };
+        assert_eq!((definition.version, definition.dimension_type), (11, 1));
+        assert_eq!(definition.primary_accuracy, 0x82);
+        assert_eq!(definition.text_height_uor, 250.0);
+        assert_eq!(definition.text_height_master, Some(0.25));
+        assert_eq!(definition.base_direction(), Some([1.0, 0.0]));
+        assert_eq!(definition.points.len(), 2);
+        // A 2D object does not use the third stored coordinate.
+        assert_eq!(definition.points[0].uor, [1000.0, 2000.0, 0.0]);
+        assert_eq!(definition.points[0].offset_uor, 750.0);
+        assert_eq!(definition.points[1].master, Some([4.0, 2.0, 0.0]));
+        let anchor = anchor.expect("the first point");
+        assert_eq!(
+            (anchor.uor.x, anchor.uor.y, anchor.uor.z),
+            (1000.0, 2000.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_type_33_object_that_does_not_hold_its_points_stays_unknown() {
+        let whole = dimension_record(0, &[[0.0, 0.0, 0.0], [90.0, 0.0, 0.0]]);
+        // The count says two points and the object ends inside the second.
+        let mut short = whole[..whole.len() - 8].to_vec();
+        let words = (short.len() / 2) as u32;
+        write_u32(&mut short, 4, words);
+        write_u32(&mut short, 8, words);
+        let mut no_points = whole.clone();
+        no_points[0x87] = 0;
+        let mut not_finite = whole;
+        write_f64(&mut not_finite, 0x130 + 8, f64::NAN);
+        for (case, record) in [
+            ("short", short),
+            ("no points", no_points),
+            ("not finite", not_finite),
+        ] {
+            let dgn = dgn_with_objects(&model_header(), &[record]);
+            let document = read_v8(&dgn, V8ScanOptions::default()).unwrap();
+            let elements = &document.models[0].elements;
+            assert_eq!(elements.len(), 1, "{case}");
+            assert_eq!(elements[0].kind(), "UNKNOWN", "{case}");
+            assert!(matches!(elements[0].data, V8ElementData::Unknown), "{case}");
+        }
     }
 
     const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];

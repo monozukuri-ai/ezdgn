@@ -30,7 +30,9 @@ The semantic model currently covers:
 - text node, complex chain, complex shape, cell, and shared-cell instance
   hierarchy;
 - B-spline curve headers and pole sequences;
-- a bounded anchor for dimension objects;
+- the stored definition of dimension elements (type 33): points, sizes,
+  directions, option blocks and text strings, without a layout;
+- a bounded anchor for type-36 objects;
 - common element identity, range, level, graphic group, properties,
   symbology, and stored/effective dimension;
 - model identity, name, description, dimension, units, UOR scale, origin, and

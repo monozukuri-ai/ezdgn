@@ -26,6 +26,7 @@ from .entities import (
     ComplexShape,
     Curve,
     DgnElement,
+    Dimension,
     Drawing,
     Ellipse,
     GraphicElement,
@@ -38,6 +39,7 @@ from .entities import (
     read,
     readfile,
 )
+from .dimension import DimensionDefinition, DimensionOption, DimensionPoint
 from .metadata import (
     CommonElementHeader,
     DesignSettings,
@@ -103,6 +105,7 @@ from .v8 import (
     V8RawObject,
     V8ScanLimits,
     V8SharedCellDefinition,
+    V8DimensionData,
     V8TagData,
     V8TagDefinition,
     V8TagSet,
@@ -171,6 +174,10 @@ __all__ = [
     "DEFAULT_MAX_V8_VERTICES",
     "DgnError",
     "DgnElement",
+    "Dimension",
+    "DimensionDefinition",
+    "DimensionOption",
+    "DimensionPoint",
     "DgnAttributes",
     "DgnFormatInfo",
     "DgnLimitError",
@@ -245,6 +252,7 @@ __all__ = [
     "V8RawObject",
     "V8ScanLimits",
     "V8SharedCellDefinition",
+    "V8DimensionData",
     "V8TagData",
     "V8TagDefinition",
     "V8TagSet",

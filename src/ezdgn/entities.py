@@ -12,6 +12,7 @@ from ._core import (
     MAX_V7_RECORD_SIZE_BYTES,
 )
 from ._core import read_v7_2d_primitives as _read_v7_2d_primitives
+from .dimension import DimensionDataRow, DimensionDefinition, definition_from_core
 from .metadata import (
     CommonElementHeader,
     DesignSettings,
@@ -191,6 +192,10 @@ LinkageRow: TypeAlias = tuple[
     int | None,
     HighPrecisionRow | None,
 ]
+SharedCellRows: TypeAlias = tuple[
+    list[SharedCellDefinitionRow], list[SharedCellInstanceRow]
+]
+DimensionRow: TypeAlias = tuple[int, DimensionDataRow]
 Phase4Row: TypeAlias = tuple[
     list[MultiPointRow],
     list[CellRow],
@@ -200,6 +205,8 @@ Phase4Row: TypeAlias = tuple[
     BSplineRows,
     list[HierarchyRow],
     list[list[LinkageRow]],
+    SharedCellRows,
+    list[DimensionRow],
 ]
 PrimitiveScanRow: TypeAlias = tuple[
     HeaderScanRow,
@@ -379,6 +386,23 @@ class SharedCellInstance(DgnElement):
     origin_master: Point2Master | None
 
     KIND: ClassVar[str] = "SHARED_CELL_INSTANCE"
+
+
+@dataclass(frozen=True, slots=True)
+class Dimension(DgnElement):
+    """Type-33 dimension element of a 2D design.
+
+    ``definition`` holds the stored values: reference points, sizes, the
+    directions of the dimension line and of the witness lines, option blocks
+    and text strings. The element stores no picture of the dimension, and
+    this class draws none. A dimension record that does not hold the layout
+    read here stays an :class:`UnsupportedElement`, as does every dimension
+    of a 3D design.
+    """
+
+    definition: DimensionDefinition
+
+    KIND: ClassVar[str] = "DIMENSION"
 
 
 @dataclass(frozen=True, slots=True)
@@ -671,6 +695,7 @@ GraphicElement: TypeAlias = (
     | Text
     | BSplineSurface
     | BSplineCurve
+    | Dimension
 )
 
 _GRAPHIC_TYPES = (
@@ -689,6 +714,7 @@ _GRAPHIC_TYPES = (
     Text,
     BSplineSurface,
     BSplineCurve,
+    Dimension,
 )
 
 
@@ -888,6 +914,7 @@ class _SemanticRows:
     color_tables: dict[int, ColorTableRow]
     shared_cell_definitions: dict[int, SharedCellDefinitionRow]
     shared_cell_instances: dict[int, SharedCellInstanceRow]
+    dimensions: dict[int, DimensionRow]
 
     def dictionaries(self) -> tuple[dict[int, object], ...]:
         return cast(
@@ -920,6 +947,7 @@ def _drawing_from_core(data: bytes, row: PrimitiveScanRow) -> Drawing:
         hierarchy_rows,
         linkage_rows,
         shared_cell_rows,
+        dimension_rows,
     ) = phase4
     shared_cell_definition_rows, shared_cell_instance_rows = shared_cell_rows
     (
@@ -953,6 +981,7 @@ def _drawing_from_core(data: bytes, row: PrimitiveScanRow) -> Drawing:
         color_tables={item[0]: item for item in color_table_rows},
         shared_cell_definitions={item[0]: item for item in shared_cell_definition_rows},
         shared_cell_instances={item[0]: item for item in shared_cell_instance_rows},
+        dimensions={item[0]: item for item in dimension_rows},
     )
     semantic_indices: set[int] = set()
     expected_semantic_count = 0
@@ -1122,6 +1151,12 @@ def _element_from_rows(
             transform,
             origin_uor,
             origin_master,
+        )
+    if index in rows.dimensions:
+        return Dimension(
+            *base,
+            style,
+            definition_from_core(rows.dimensions[index][1]),
         )
     if index in rows.lines:
         _, start_uor, end_uor, precise, master = rows.lines[index]

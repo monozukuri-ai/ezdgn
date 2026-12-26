@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod common;
+mod dimension;
 mod entities;
 mod error;
 mod format;
@@ -22,6 +23,10 @@ mod writer;
 pub use common::{
     decode_common_header, decode_common_header_lenient, element_type_has_common_header,
     CommonElementHeader, ElementProperties, ElementRange, ElementSymbology, MasterElementRange,
+};
+pub use dimension::{
+    decode_v7_dimension, decode_v8_dimension, DimensionData, DimensionOption, DimensionPoint,
+    DimensionRotation, DimensionUnits, DIMENSION_ELEMENT_TYPE, DIMENSION_SIZE_COUNT,
 };
 pub use entities::{
     read_v7_2d, Arc2D, BSplineCurve2D, BSplineKnot2D, BSplinePole2D, BSplineSurface2D,

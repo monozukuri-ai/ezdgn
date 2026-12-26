@@ -199,6 +199,25 @@ SharedCellInstanceRow: TypeAlias = tuple[
 SharedCellRows: TypeAlias = tuple[
     list[SharedCellDefinitionRow], list[SharedCellInstanceRow]
 ]
+DimensionPointRow: TypeAlias = tuple[
+    tuple[float, float, float],
+    tuple[float, float, float] | None,
+    float,
+    float | None,
+    int,
+]
+DimensionDataRow: TypeAlias = tuple[
+    tuple[int, int, float, int, int, int],
+    tuple[float, float, float | None, float | None],
+    tuple[list[float], list[float] | None],
+    tuple[bool, list[float]],
+    list[int],
+    list[DimensionPointRow],
+    list[tuple[int, bytes]],
+    list[bytes],
+    int,
+]
+DimensionRow: TypeAlias = tuple[int, DimensionDataRow]
 Phase4Row: TypeAlias = tuple[
     list[MultiPointRow],
     list[CellRow],
@@ -209,6 +228,7 @@ Phase4Row: TypeAlias = tuple[
     list[HierarchyRow],
     list[list[LinkageRow]],
     SharedCellRows,
+    list[DimensionRow],
 ]
 PrimitiveScanRow: TypeAlias = tuple[
     HeaderScanRow,

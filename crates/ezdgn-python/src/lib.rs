@@ -6,12 +6,12 @@ use ezdgn_core::{
     decode_v8_tag_set_parts, detect_format, inspect_v8_container, read_v7_2d, read_v8,
     read_v8_shared_cell_definitions as core_read_v8_shared_cell_definitions, scan_records,
     scan_v8_objects as core_scan_v8_objects, write_v7_2d, CommonElementHeader, DesignSettings,
-    DgnError as CoreDgnError, ElementData2D, LinkageData, MasterPoint, Point2, RawPoint,
-    RecordScan, ScanOptions, V7Document2D, V7ElementStyle, V7WriteOptions, V8AuxiliaryEntry,
-    V8AuxiliaryPage, V8AuxiliaryRecord, V8CommonHeader, V8Document, V8Element, V8ElementData,
-    V8ItemInstance, V8ItemValue, V8Linkage, V8MeshFaces, V8ModelMetadata, V8ObjectPage,
-    V8ObjectRole, V8Point, V8Range3, V8Range3I64, V8RawDocument, V8RawObject, V8ReadOptions,
-    V8ScanOptions, V8TagSet, V8TagValue, WritableElement2D,
+    DgnError as CoreDgnError, DimensionData, DimensionRotation, ElementData2D, LinkageData,
+    MasterPoint, Point2, RawPoint, RecordScan, ScanOptions, V7Document2D, V7ElementStyle,
+    V7WriteOptions, V8AuxiliaryEntry, V8AuxiliaryPage, V8AuxiliaryRecord, V8CommonHeader,
+    V8Document, V8Element, V8ElementData, V8ItemInstance, V8ItemValue, V8Linkage, V8MeshFaces,
+    V8ModelMetadata, V8ObjectPage, V8ObjectRole, V8Point, V8Range3, V8Range3I64, V8RawDocument,
+    V8RawObject, V8ReadOptions, V8ScanOptions, V8TagSet, V8TagValue, WritableElement2D,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -200,6 +200,28 @@ type SharedCellInstanceRow = (
     Option<PointF64Row>,
 );
 type SharedCellRows = (Vec<SharedCellDefinitionRow>, Vec<SharedCellInstanceRow>);
+type DimensionPointRow = (
+    (f64, f64, f64),
+    Option<(f64, f64, f64)>,
+    f64,
+    Option<f64>,
+    u16,
+);
+/// One dimension definition: identity and accuracy, text size, sizes,
+/// orientation (quaternion flag and four values), style words, points,
+/// option blocks, text strings and the count of unread trailing bytes.
+type DimensionDataRow = (
+    (u8, u8, f64, u32, u8, u8),
+    (f64, f64, Option<f64>, Option<f64>),
+    (Vec<f64>, Option<Vec<f64>>),
+    (bool, Vec<f64>),
+    Vec<u16>,
+    Vec<DimensionPointRow>,
+    Vec<(u8, Vec<u8>)>,
+    Vec<Vec<u8>>,
+    usize,
+);
+type DimensionRow = (usize, DimensionDataRow);
 type Phase4Row = (
     Vec<MultiPointRow>,
     Vec<CellRow>,
@@ -210,6 +232,7 @@ type Phase4Row = (
     Vec<HierarchyRow>,
     Vec<Vec<LinkageRow>>,
     SharedCellRows,
+    Vec<DimensionRow>,
 );
 type PrimitiveScanRow = (
     HeaderScanRow,
@@ -1311,6 +1334,13 @@ fn v8_element_data_dict<'py>(
             Some(point) => result.set_item(intern!(py, "anchor"), v8_point_row(*point))?,
             None => result.set_item(intern!(py, "anchor"), py.None())?,
         },
+        V8ElementData::DimensionElement { anchor, definition } => {
+            match anchor {
+                Some(point) => result.set_item(intern!(py, "anchor"), v8_point_row(*point))?,
+                None => result.set_item(intern!(py, "anchor"), py.None())?,
+            }
+            result.set_item(intern!(py, "definition"), dimension_data_row(definition))?;
+        }
         V8ElementData::Tag {
             tag_id,
             value_type,
@@ -1631,6 +1661,7 @@ fn primitive_scan_row(document: &V7Document2D<'_>) -> PrimitiveScanRow {
     let mut color_tables = Vec::new();
     let mut shared_cell_definitions = Vec::new();
     let mut shared_cell_instances = Vec::new();
+    let mut dimensions = Vec::new();
 
     for element in &document.elements {
         let index = element.raw.index;
@@ -1851,6 +1882,7 @@ fn primitive_scan_row(document: &V7Document2D<'_>) -> PrimitiveScanRow {
                 point_i32_row(instance.origin_uor),
                 instance.origin_master.map(point_f64_row),
             )),
+            ElementData2D::Dimension(data) => dimensions.push((index, dimension_data_row(data))),
             ElementData2D::Unsupported => {}
         }
     }
@@ -1903,8 +1935,56 @@ fn primitive_scan_row(document: &V7Document2D<'_>) -> PrimitiveScanRow {
                 .map(|element| element.linkages.iter().map(linkage_row).collect())
                 .collect(),
             (shared_cell_definitions, shared_cell_instances),
+            dimensions,
         ),
         document.repaired_containers.clone(),
+    )
+}
+
+fn dimension_data_row(data: &DimensionData) -> DimensionDataRow {
+    let (is_quaternion, rotation) = match data.rotation {
+        DimensionRotation::Matrix(values) => (false, values),
+        DimensionRotation::Quaternion(values) => (true, values),
+    };
+    (
+        (
+            data.version,
+            data.dimension_type,
+            data.scale,
+            data.font_id,
+            data.primary_accuracy,
+            data.secondary_accuracy,
+        ),
+        (
+            data.text_width_uor,
+            data.text_height_uor,
+            data.text_width_master,
+            data.text_height_master,
+        ),
+        (
+            data.sizes_uor.to_vec(),
+            data.sizes_master.map(|sizes| sizes.to_vec()),
+        ),
+        (is_quaternion, rotation.to_vec()),
+        data.style_words.to_vec(),
+        data.points
+            .iter()
+            .map(|point| {
+                (
+                    (point.uor[0], point.uor[1], point.uor[2]),
+                    point.master.map(|master| (master[0], master[1], master[2])),
+                    point.offset_uor,
+                    point.offset_master,
+                    point.flags,
+                )
+            })
+            .collect(),
+        data.options
+            .iter()
+            .map(|option| (option.kind, option.bytes.clone()))
+            .collect(),
+        data.strings.clone(),
+        data.trailing_bytes,
     )
 }
 

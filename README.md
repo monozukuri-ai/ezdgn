@@ -32,7 +32,8 @@ stable ABI (`abi3`) with a Python 3.10 minimum.
 | V8 DGN write/edit | Not supported |
 
 The V7 reader decodes line, line string, shape, curve, ellipse, arc, text,
-cell, text node, complex chain/shape, and B-spline records as native entities.
+cell, text node, complex chain/shape, B-spline, and dimension records as
+native entities.
 It restores parent/child relationships without flattening component records,
 decodes typed attribute linkages while retaining their exact bytes, applies
 high-precision sub-UOR coordinate corrections alongside the stored integers,
@@ -49,12 +50,40 @@ the selected seed's design plane are rejected instead of silently clipped.
 The native V8 reader decodes model metadata, line, line string, shape, curve,
 point string, text, ellipse, arc, text node, complex chain/shape, cell,
 shared-cell instance, B-spline curve/poles, indexed face-loop meshes (style 1,
-XYZ/point-index matrix pairs), and a bounded dimension anchor. Mesh previews
+XYZ/point-index matrix pairs), the stored definition of dimension elements,
+and a bounded anchor for type-36 objects. Mesh previews
 draw visible edges in the XY plane; unsupported matrix layouts remain raw.
 Unknown graphical, control, name-table, linkage, and auxiliary records remain
-addressable with exact bytes. Product-specific custom-object semantics, full
-dimension annotation semantics, V8 writing/editing, and 3D screen projection
-for plotting remain outside the supported scope.
+addressable with exact bytes. Product-specific custom-object semantics, the
+layout of a dimension, V8 writing/editing, and 3D screen projection for
+plotting remain outside the supported scope.
+
+A dimension element (type 33) is read as its stored definition in V7 2D and
+in V8: reference points, text and terminator sizes, the directions of the
+dimension line and of the witness lines, option blocks, and text strings. The
+file holds no picture of a dimension and the reader draws none:
+
+```python
+import ezdgn
+
+drawing = ezdgn.readfile("drawing-v7.dgn")
+for entity in drawing.entities:
+    if isinstance(entity, ezdgn.Dimension):
+        definition = entity.definition
+        print(definition.dimension_type, [point.master for point in definition.points])
+
+document = ezdgn.read_v8("drawing-v8.dgn")
+for element in document.models[0].elements:
+    if isinstance(element.data, ezdgn.V8DimensionData):
+        print(element.data.definition.base_direction)
+```
+
+A V8 element of type 36 keeps the kind `DIMENSION` with an anchor only; it is
+a plain `V8ElementData` without a `definition`. A dimension that does not
+hold the layout read here stays an unknown or unsupported element with its
+exact bytes, as does every dimension of a V7 3D design.
+`docs/v8/FORMAT_NOTES.md` ("Dimension elements") gives the layout and its
+evidence.
 
 Real-world files are read tolerantly where the damage is local. Deleted V7
 records (the header's deleted bit) never reject a file: MicroStation extends a
